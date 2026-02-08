@@ -3016,3 +3016,208 @@ describe("ProviderTransform.schema - Databricks Gemini advanced $ref and $schema
     expect(result.properties.options.items.$ref).toBeUndefined()
   })
 })
+
+describe("ProviderTransform.schema - MCP tool schema sanitization flow", () => {
+  // These tests simulate the exact flow that prompt.ts should use:
+  // 1. Extract raw JSON schema from MCP tool (via inputSchema.jsonSchema)
+  // 2. Pass through ProviderTransform.schema(model, rawSchema)
+  // 3. Result should be safe for the target provider's API
+
+  const databricksGeminiModel = {
+    id: "databricks-gemini-3-pro",
+    providerID: "databricks",
+    api: {
+      id: "databricks-gemini-3-pro",
+      url: "https://workspace.cloud.databricks.com/serving-endpoints",
+      npm: "@ai-sdk/openai-compatible",
+    },
+    name: "Gemini 3 Pro (Databricks)",
+    capabilities: {
+      temperature: true,
+      reasoning: true,
+      attachment: true,
+      toolcall: true,
+      input: { text: true, audio: true, image: true, video: true, pdf: false },
+      output: { text: true, audio: false, image: false, video: false, pdf: false },
+      interleaved: false,
+    },
+    cost: { input: 2, output: 12, cache: { read: 0.2, write: 0 } },
+    limit: { context: 1000000, output: 65536 },
+    status: "active",
+    options: {},
+    headers: {},
+  } as any
+
+  const openaiModel = {
+    id: "gpt-5",
+    providerID: "openai",
+    api: {
+      id: "gpt-5",
+      url: "https://api.openai.com",
+      npm: "@ai-sdk/openai",
+    },
+    name: "GPT-5",
+    capabilities: {
+      temperature: true,
+      reasoning: true,
+      attachment: true,
+      toolcall: true,
+      input: { text: true, audio: false, image: true, video: false, pdf: false },
+      output: { text: true, audio: false, image: false, video: false, pdf: false },
+      interleaved: false,
+    },
+    cost: { input: 1.25, output: 10, cache: { read: 0.125, write: 0 } },
+    limit: { context: 400000, output: 128000 },
+    status: "active",
+    options: {},
+    headers: {},
+  } as any
+
+  const databricksNonGeminiModel = {
+    id: "databricks-dbrx-instruct",
+    providerID: "databricks",
+    api: {
+      id: "databricks-dbrx-instruct",
+      url: "https://workspace.cloud.databricks.com/serving-endpoints",
+      npm: "@ai-sdk/openai-compatible",
+    },
+    name: "DBRX Instruct (Databricks)",
+    capabilities: {
+      temperature: true,
+      reasoning: false,
+      attachment: false,
+      toolcall: true,
+      input: { text: true, audio: false, image: false, video: false, pdf: false },
+      output: { text: true, audio: false, image: false, video: false, pdf: false },
+      interleaved: false,
+    },
+    cost: { input: 0.75, output: 2.25, cache: { read: 0, write: 0 } },
+    limit: { context: 32768, output: 4096 },
+    status: "active",
+    options: {},
+    headers: {},
+  } as any
+
+  test("MCP-style schema with $schema + $ref + $defs fully sanitized for Databricks Gemini", () => {
+    // Realistic MCP tool schema - has $schema (from JSON Schema spec), $defs with $ref
+    const mcpSchema = {
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      type: "object",
+      $defs: {
+        Option: {
+          type: "object",
+          properties: {
+            label: { type: "string" },
+            description: { type: "string" },
+          },
+          required: ["label"],
+        },
+      },
+      properties: {
+        query: { type: "string", description: "Search query" },
+        options: {
+          type: "array",
+          items: { $ref: "#/$defs/Option" },
+        },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    } as any
+
+    const result = ProviderTransform.schema(databricksGeminiModel, mcpSchema) as any
+
+    // $schema must be stripped - Gemini API rejects it
+    expect(result.$schema).toBeUndefined()
+    // $defs must be stripped - Gemini API rejects it
+    expect(result.$defs).toBeUndefined()
+    // $ref must be resolved inline
+    expect(result.properties.options.items.$ref).toBeUndefined()
+    expect(result.properties.options.items.type).toBe("object")
+    expect(result.properties.options.items.properties.label.type).toBe("string")
+    // Other fields preserved
+    expect(result.properties.query.type).toBe("string")
+    expect(result.properties.query.description).toBe("Search query")
+    expect(result.required).toEqual(["query"])
+    expect(result.type).toBe("object")
+  })
+
+  test("MCP tool schemas are unchanged for non-Databricks providers", () => {
+    const mcpSchema = {
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      type: "object",
+      $defs: {
+        Item: { type: "string" },
+      },
+      properties: {
+        name: { $ref: "#/$defs/Item" },
+      },
+    } as any
+
+    const result = ProviderTransform.schema(openaiModel, mcpSchema) as any
+
+    // Non-Databricks providers should keep all fields as-is
+    expect(result.$schema).toBe("https://json-schema.org/draft/2020-12/schema")
+    expect(result.$defs).toBeDefined()
+    expect(result.properties.name.$ref).toBe("#/$defs/Item")
+  })
+
+  test("MCP tool execute function preserved after schema sanitization", () => {
+    // Simulates the prompt.ts pattern: spread tool object with new inputSchema
+    const executeResult = { content: [{ type: "text", text: "result" }] }
+    const mockExecute = async () => executeResult
+
+    // Simulate MCP tool object (like what MCP.tools() returns)
+    const mcpTool = {
+      description: "A test MCP tool",
+      inputSchema: {
+        jsonSchema: {
+          $schema: "https://json-schema.org/draft/2020-12/schema",
+          type: "object",
+          properties: { query: { type: "string" } },
+        },
+      },
+      execute: mockExecute,
+      type: "dynamic" as const,
+    }
+
+    // Apply the same pattern as the prompt.ts fix
+    const rawSchema = (mcpTool.inputSchema as any)?.jsonSchema ?? {}
+    const sanitizedSchema = ProviderTransform.schema(databricksGeminiModel, rawSchema)
+    const sanitizedTool = {
+      ...mcpTool,
+      inputSchema: { jsonSchema: sanitizedSchema },
+    }
+
+    // Schema should be sanitized
+    expect((sanitizedTool.inputSchema as any).jsonSchema.$schema).toBeUndefined()
+    // Execute function should be preserved (same reference)
+    expect(sanitizedTool.execute).toBe(mockExecute)
+    // Description and type should be preserved
+    expect(sanitizedTool.description).toBe("A test MCP tool")
+    expect(sanitizedTool.type).toBe("dynamic")
+  })
+
+  test("MCP tool schemas get type:object but keep $schema for non-Gemini Databricks models", () => {
+    const mcpSchema = {
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      type: "object",
+      $defs: {
+        Item: { type: "string" },
+      },
+      properties: {
+        items: {
+          type: "array",
+          items: { $ref: "#/$defs/Item" },
+        },
+      },
+    } as any
+
+    const result = ProviderTransform.schema(databricksNonGeminiModel, mcpSchema) as any
+
+    // Non-Gemini Databricks: type: "object" ensured but $schema/$ref/$defs preserved
+    expect(result.type).toBe("object")
+    expect(result.$schema).toBe("https://json-schema.org/draft/2020-12/schema")
+    expect(result.$defs).toBeDefined()
+    expect(result.properties.items.items.$ref).toBe("#/$defs/Item")
+  })
+})
