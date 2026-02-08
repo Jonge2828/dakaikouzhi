@@ -3221,3 +3221,188 @@ describe("ProviderTransform.schema - MCP tool schema sanitization flow", () => {
     expect(result.properties.items.items.$ref).toBe("#/$defs/Item")
   })
 })
+
+describe("ProviderTransform.schema - Databricks Gemini bare ref field stripping", () => {
+  const databricksGeminiModel = {
+    id: "databricks-gemini-2.0-flash",
+    providerID: "databricks",
+    api: {
+      id: "databricks-gemini-2.0-flash",
+      url: "https://workspace.cloud.databricks.com/serving-endpoints",
+      npm: "@ai-sdk/openai-compatible",
+    },
+    name: "Gemini 2.0 Flash (Databricks)",
+    capabilities: {
+      temperature: true,
+      reasoning: false,
+      attachment: false,
+      toolcall: true,
+      input: { text: true, audio: false, image: false, video: false, pdf: false },
+      output: { text: true, audio: false, image: false, video: false, pdf: false },
+      interleaved: false,
+    },
+    cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
+    limit: { context: 1048576, output: 8192 },
+    status: "active",
+    options: {},
+    headers: {},
+  } as any
+
+  const openaiModel = {
+    id: "gpt-4o",
+    providerID: "openai",
+    api: {
+      id: "gpt-4o",
+      url: "https://api.openai.com/v1",
+      npm: "@ai-sdk/openai",
+    },
+    name: "GPT-4o",
+    capabilities: {
+      temperature: true,
+      reasoning: false,
+      attachment: false,
+      toolcall: true,
+      input: { text: true, audio: false, image: false, video: false, pdf: false },
+      output: { text: true, audio: false, image: false, video: false, pdf: false },
+      interleaved: false,
+    },
+    cost: { input: 2.5, output: 10, cache: { read: 1.25, write: 0 } },
+    limit: { context: 128000, output: 16384 },
+    status: "active",
+    options: {},
+    headers: {},
+  } as any
+
+  test("Databricks Gemini: strips bare ref field from Zod metadata", () => {
+    // Zod's .meta({ ref: "QuestionOption" }) produces a bare "ref" field (no $ prefix)
+    // Gemini interprets this as Schema.ref and rejects the schema
+    const schema = {
+      ref: "QuestionOption",
+      type: "object",
+      properties: {
+        label: { type: "string" },
+        description: { type: "string" },
+      },
+      required: ["label", "description"],
+    } as any
+
+    const result = ProviderTransform.schema(databricksGeminiModel, schema) as any
+
+    // Bare "ref" must be stripped
+    expect(result.ref).toBeUndefined()
+    // All other fields must be preserved
+    expect(result.type).toBe("object")
+    expect(result.properties.label.type).toBe("string")
+    expect(result.properties.description.type).toBe("string")
+    expect(result.required).toEqual(["label", "description"])
+  })
+
+  test("Databricks Gemini: strips nested bare ref fields", () => {
+    // Schema with bare "ref" at multiple nesting levels
+    const schema = {
+      ref: "Outer",
+      type: "object",
+      properties: {
+        inner: {
+          ref: "Inner",
+          type: "object",
+          properties: {
+            value: { type: "string" },
+          },
+        },
+        items: {
+          type: "array",
+          items: {
+            ref: "ArrayItem",
+            type: "string",
+          },
+        },
+      },
+    } as any
+
+    const result = ProviderTransform.schema(databricksGeminiModel, schema) as any
+
+    // All bare "ref" fields must be stripped at every level
+    expect(result.ref).toBeUndefined()
+    expect(result.properties.inner.ref).toBeUndefined()
+    expect(result.properties.items.items.ref).toBeUndefined()
+    // Structure preserved
+    expect(result.type).toBe("object")
+    expect(result.properties.inner.type).toBe("object")
+    expect(result.properties.inner.properties.value.type).toBe("string")
+    expect(result.properties.items.type).toBe("array")
+    expect(result.properties.items.items.type).toBe("string")
+  })
+
+  test("non-Databricks: preserves bare ref field", () => {
+    // Non-Databricks providers should NOT strip bare ref
+    const schema = {
+      ref: "QuestionOption",
+      type: "object",
+      properties: {
+        label: { type: "string" },
+      },
+      required: ["label"],
+    } as any
+
+    const result = ProviderTransform.schema(openaiModel, schema) as any
+
+    // Bare "ref" should be preserved for non-Databricks providers
+    expect(result.ref).toBe("QuestionOption")
+    expect(result.type).toBe("object")
+    expect(result.properties.label.type).toBe("string")
+  })
+
+  test("Databricks Gemini: realistic question tool schema sanitized", () => {
+    // Full QuestionInfo-like schema matching what question/index.ts produces:
+    // - $defs with QuestionOption that has ref: "QuestionOption" (Zod metadata)
+    // - options array referencing QuestionOption via $ref
+    // - Top-level ref: "QuestionInfo" (Zod metadata)
+    const schema = {
+      ref: "QuestionInfo",
+      type: "object",
+      $defs: {
+        QuestionOption: {
+          ref: "QuestionOption",
+          type: "object",
+          properties: {
+            label: { type: "string", description: "Display text for this option" },
+            description: { type: "string", description: "Explanation of this option" },
+          },
+          required: ["label", "description"],
+        },
+      },
+      properties: {
+        question: { type: "string", description: "The question to ask" },
+        options: {
+          type: "array",
+          items: { $ref: "#/$defs/QuestionOption" },
+          description: "Available choices",
+        },
+        multiSelect: { type: "boolean", description: "Allow multiple selections" },
+      },
+      required: ["question", "options"],
+    } as any
+
+    const result = ProviderTransform.schema(databricksGeminiModel, schema) as any
+
+    // No bare "ref" fields anywhere
+    expect(result.ref).toBeUndefined()
+    // $defs must be removed (resolved inline)
+    expect(result.$defs).toBeUndefined()
+    // $ref must be resolved inline
+    expect(result.properties.options.items.$ref).toBeUndefined()
+    // QuestionOption resolved inline - with its bare "ref" stripped too
+    expect(result.properties.options.items.ref).toBeUndefined()
+    expect(result.properties.options.items.type).toBe("object")
+    expect(result.properties.options.items.properties.label.type).toBe("string")
+    expect(result.properties.options.items.properties.label.description).toBe("Display text for this option")
+    expect(result.properties.options.items.properties.description.type).toBe("string")
+    expect(result.properties.options.items.required).toEqual(["label", "description"])
+    // Top-level structure preserved
+    expect(result.type).toBe("object")
+    expect(result.properties.question.type).toBe("string")
+    expect(result.properties.multiSelect.type).toBe("boolean")
+    expect(result.required).toEqual(["question", "options"])
+  })
+})

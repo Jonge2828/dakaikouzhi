@@ -773,6 +773,11 @@ export namespace ProviderTransform {
               continue
             }
 
+            // Strip bare "ref" field (Zod metadata via .meta({ ref }) that Gemini interprets as Schema.ref)
+            if (key === "ref") {
+              continue
+            }
+
             // Resolve $ref references inline
             if (key === "$ref" && typeof value === "string" && definitions) {
               const refPath = value.replace(/^#\/(\$defs|definitions)\//, "")
