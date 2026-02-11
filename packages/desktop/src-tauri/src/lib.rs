@@ -6,6 +6,7 @@ mod job_object;
 pub mod linux_display;
 mod markdown;
 mod server;
+mod ssh;
 mod window_customizer;
 mod windows;
 
@@ -735,6 +736,7 @@ pub fn run() {
                 println!("Received Exit");
 
                 kill_sidecar(app.clone());
+                ssh::shutdown(app.clone());
             }
         });
 }
@@ -755,7 +757,10 @@ fn make_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             markdown::parse_markdown_command,
             check_app_exists,
             wsl_path,
-            resolve_app_path
+            resolve_app_path,
+            ssh::ssh_connect,
+            ssh::ssh_disconnect,
+            ssh::ssh_prompt_reply
         ])
         .events(tauri_specta::collect_events![LoadingWindowComplete])
         .error_handling(tauri_specta::ErrorHandlingMode::Throw)
@@ -933,6 +938,8 @@ fn setup_app(app: &tauri::AppHandle, init_rx: watch::Receiver<InitStep>) {
 
     // Initialize log state
     app.manage(LogState(Arc::new(Mutex::new(VecDeque::new()))));
+
+    app.manage(ssh::SshState::default());
 
     #[cfg(windows)]
     app.manage(JobObjectState::new());

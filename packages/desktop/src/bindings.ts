@@ -18,6 +18,9 @@ export const commands = {
 	checkAppExists: (appName: string) => __TAURI_INVOKE<boolean>("check_app_exists", { appName }),
 	wslPath: (path: string, mode: "windows" | "linux" | null) => __TAURI_INVOKE<string>("wsl_path", { path, mode }),
 	resolveAppPath: (appName: string) => __TAURI_INVOKE<string | null>("resolve_app_path", { appName }),
+	sshConnect: (command: string) => __TAURI_INVOKE<SshConnectData>("ssh_connect", { command }),
+	sshDisconnect: (key: string) => __TAURI_INVOKE<null>("ssh_disconnect", { key }),
+	sshPromptReply: (id: string, value: string) => __TAURI_INVOKE<null>("ssh_prompt_reply", { id, value }),
 };
 
 /** Events */
@@ -35,6 +38,13 @@ export type LoadingWindowComplete = null;
 export type ServerReadyData = {
 		url: string,
 		password: string | null,
+	};
+
+export type SshConnectData = {
+		key: string,
+		url: string,
+		password: string,
+		destination: string,
 	};
 
 export type WslConfig = {
