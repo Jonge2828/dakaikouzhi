@@ -530,7 +530,6 @@ export const dict = {
   "settings.general.section.updates": "Atualizações",
   "settings.general.section.sounds": "Efeitos sonoros",
   "settings.general.section.display": "Tela",
-  "settings.general.section.sounds": "Sound effects",
   "settings.general.section.desktop": "Desktop",
 
   "settings.general.desktop.dynamicSort.title": "Ordenação dinâmica da barra lateral",
