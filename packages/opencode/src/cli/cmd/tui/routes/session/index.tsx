@@ -78,6 +78,7 @@ import { QuestionPrompt } from "./question"
 import { DialogExportOptions } from "../../ui/dialog-export-options"
 import { formatTranscript } from "../../util/transcript"
 import { UI } from "@/cli/ui.ts"
+import { edgeHints, olderScrollTarget, queueBoundaryLoad } from "@tui/util/pagination"
 
 addDefaultParsers(parsers.parsers)
 
@@ -157,16 +158,10 @@ export function Session() {
     sync.session.loadOlder(route.sessionID).then(() => {
       queueMicrotask(() => {
         requestAnimationFrame(() => {
-          if (anchor) {
-            const child = scroll.getChildren().find((item) => item.id === anchor.id)
-            if (child) {
-              scroll.scrollTo(child.y + anchor.offset)
-              return
-            }
-          }
-
-          const delta = scroll.scrollHeight - height
-          if (delta > 0) scroll.scrollTo(scrollTop + delta)
+          if (!scroll || scroll.isDestroyed) return
+          const nextTop = olderScrollTarget(scroll.getChildren(), scroll.scrollHeight, height, scrollTop, anchor)
+          if (nextTop !== undefined) scroll.scrollTo(nextTop)
+          refreshEdges()
         })
       })
     })
@@ -177,7 +172,27 @@ export function Session() {
     if (!page?.hasNewer || page.loading || !scroll) return
     const bottomDistance = scroll.scrollHeight - scroll.scrollTop - scroll.viewport.height
     if (bottomDistance > LOAD_MORE_THRESHOLD) return
-    sync.session.loadNewer(route.sessionID)
+    sync.session.loadNewer(route.sessionID).then(() => {
+      queueMicrotask(() => {
+        requestAnimationFrame(() => {
+          refreshEdges()
+        })
+      })
+    })
+  }
+
+  const refreshEdges = () => {
+    if (!scroll || scroll.isDestroyed) return
+    const edges = edgeHints(scroll.scrollTop, scroll.scrollHeight, scroll.viewport.height, HINT_THRESHOLD)
+    setNearTop(edges.nearTop)
+    setNearBottom(edges.nearBottom)
+  }
+
+  const scrollMove = (delta: number) => {
+    if (!scroll || scroll.isDestroyed) return
+    scroll.scrollBy(delta)
+    refreshEdges()
+    queueBoundaryLoad(delta, loadOlder, loadNewer)
   }
 
   const pending = createMemo(() => {
@@ -200,6 +215,9 @@ export function Session() {
   const [showHeader, setShowHeader] = kv.signal("header_visible", true)
   const [diffWrapMode] = kv.signal<"word" | "none">("diff_wrap_mode", "word")
   const [animationsEnabled, setAnimationsEnabled] = kv.signal("animations_enabled", true)
+  const [nearTop, setNearTop] = createSignal(false)
+  const [nearBottom, setNearBottom] = createSignal(false)
+  const HINT_THRESHOLD = 20
 
   const wide = createMemo(() => dimensions().width > 120)
   const sidebarVisible = createMemo(() => {
@@ -227,7 +245,9 @@ export function Session() {
     await sync.session
       .sync(route.sessionID)
       .then(() => {
-        if (scroll) scroll.scrollBy(100_000)
+        if (!scroll || scroll.isDestroyed) return
+        scroll.scrollBy(100_000)
+        refreshEdges()
       })
       .catch((e) => {
         console.error(e)
@@ -328,13 +348,16 @@ export function Session() {
     const targetID = findNextVisibleMessage(direction)
 
     if (!targetID) {
-      scroll.scrollBy(direction === "next" ? scroll.height : -scroll.height)
+      scrollMove(direction === "next" ? scroll.height : -scroll.height)
       dialog.clear()
       return
     }
 
     const child = scroll.getChildren().find((c) => c.id === targetID)
-    if (child) scroll.scrollBy(child.y - scroll.scrollTop - 1)
+    if (child) {
+      scroll.scrollBy(child.y - scroll.scrollTop - 1)
+      refreshEdges()
+    }
     dialog.clear()
   }
 
@@ -342,6 +365,9 @@ export function Session() {
     setTimeout(() => {
       if (!scroll || scroll.isDestroyed) return
       scroll.scrollTo(scroll.scrollHeight)
+      requestAnimationFrame(() => {
+        refreshEdges()
+      })
     }, 50)
   }
 
@@ -419,7 +445,10 @@ export function Session() {
               const child = scroll.getChildren().find((child) => {
                 return child.id === messageID
               })
-              if (child) scroll.scrollBy(child.y - scroll.scrollTop - 1)
+              if (child) {
+                scroll.scrollBy(child.y - scroll.scrollTop - 1)
+                refreshEdges()
+              }
             }}
             sessionID={route.sessionID}
             setPrompt={(promptInfo) => prompt.set(promptInfo)}
@@ -442,7 +471,10 @@ export function Session() {
               const child = scroll.getChildren().find((child) => {
                 return child.id === messageID
               })
-              if (child) scroll.scrollBy(child.y - scroll.scrollTop - 1)
+              if (child) {
+                scroll.scrollBy(child.y - scroll.scrollTop - 1)
+                refreshEdges()
+              }
             }}
             sessionID={route.sessionID}
           />
@@ -647,7 +679,7 @@ export function Session() {
       category: "Session",
       hidden: true,
       onSelect: (dialog) => {
-        scroll.scrollBy(-scroll.height / 2)
+        scrollMove(-scroll.height / 2)
         dialog.clear()
       },
     },
@@ -658,7 +690,7 @@ export function Session() {
       category: "Session",
       hidden: true,
       onSelect: (dialog) => {
-        scroll.scrollBy(scroll.height / 2)
+        scrollMove(scroll.height / 2)
         dialog.clear()
       },
     },
@@ -669,7 +701,7 @@ export function Session() {
       category: "Session",
       disabled: true,
       onSelect: (dialog) => {
-        scroll.scrollBy(-1)
+        scrollMove(-1)
         dialog.clear()
       },
     },
@@ -680,7 +712,7 @@ export function Session() {
       category: "Session",
       disabled: true,
       onSelect: (dialog) => {
-        scroll.scrollBy(1)
+        scrollMove(1)
         dialog.clear()
       },
     },
@@ -691,7 +723,7 @@ export function Session() {
       category: "Session",
       hidden: true,
       onSelect: (dialog) => {
-        scroll.scrollBy(-scroll.height / 4)
+        scrollMove(-scroll.height / 4)
         dialog.clear()
       },
     },
@@ -702,7 +734,7 @@ export function Session() {
       category: "Session",
       hidden: true,
       onSelect: (dialog) => {
-        scroll.scrollBy(scroll.height / 4)
+        scrollMove(scroll.height / 4)
         dialog.clear()
       },
     },
@@ -717,11 +749,18 @@ export function Session() {
         if (page?.hasOlder && !page.loading) {
           sync.session.jumpToOldest(route.sessionID).then(() => {
             requestAnimationFrame(() => {
-              if (scroll) scroll.scrollTo(0)
+              if (!scroll || scroll.isDestroyed) return
+              scroll.scrollTo(0)
+              refreshEdges()
             })
           })
         } else {
+          if (!scroll || scroll.isDestroyed) {
+            dialog.clear()
+            return
+          }
           scroll.scrollTo(0)
+          refreshEdges()
         }
         dialog.clear()
       },
@@ -737,11 +776,18 @@ export function Session() {
         if (page?.hasNewer && !page.loading) {
           sync.session.jumpToLatest(route.sessionID).then(() => {
             requestAnimationFrame(() => {
-              if (scroll) scroll.scrollTo(scroll.scrollHeight)
+              if (!scroll || scroll.isDestroyed) return
+              scroll.scrollTo(scroll.scrollHeight)
+              refreshEdges()
             })
           })
         } else {
+          if (!scroll || scroll.isDestroyed) {
+            dialog.clear()
+            return
+          }
           scroll.scrollTo(scroll.scrollHeight)
+          refreshEdges()
         }
         dialog.clear()
       },
@@ -772,7 +818,10 @@ export function Session() {
             const child = scroll.getChildren().find((child) => {
               return child.id === message.id
             })
-            if (child) scroll.scrollBy(child.y - scroll.scrollTop - 1)
+            if (child) {
+              scroll.scrollBy(child.y - scroll.scrollTop - 1)
+              refreshEdges()
+            }
             break
           }
         }
@@ -1047,7 +1096,7 @@ export function Session() {
                 <text fg={theme.textMuted}>Loading older messages...</text>
               </box>
             </Show>
-            <Show when={!paging()?.loading && paging()?.hasOlder}>
+            <Show when={!paging()?.loading && paging()?.hasOlder && nearTop()}>
               <box flexShrink={0} paddingLeft={1}>
                 <text fg={theme.textMuted}>(scroll up for more)</text>
               </box>
@@ -1061,16 +1110,23 @@ export function Session() {
             <scrollbox
               ref={(r) => (scroll = r)}
               onMouseScroll={() => {
+                refreshEdges()
                 loadOlder()
                 loadNewer()
               }}
               onKeyDown={(e) => {
                 // Standard scroll triggers incremental load
                 if (["up", "pageup", "home"].includes(e.name)) {
-                  setTimeout(loadOlder, 0)
+                  setTimeout(() => {
+                    refreshEdges()
+                    loadOlder()
+                  }, 0)
                 }
                 if (["down", "pagedown", "end"].includes(e.name)) {
-                  setTimeout(loadNewer, 0)
+                  setTimeout(() => {
+                    refreshEdges()
+                    loadNewer()
+                  }, 0)
                 }
               }}
               viewportCulling={true}
@@ -1191,7 +1247,7 @@ export function Session() {
                 <text fg={theme.textMuted}>Loading newer messages...</text>
               </box>
             </Show>
-            <Show when={!paging()?.loading && paging()?.hasNewer}>
+            <Show when={!paging()?.loading && paging()?.hasNewer && nearBottom()}>
               <box flexShrink={0} paddingLeft={1}>
                 <text fg={theme.textMuted}>(scroll down for more)</text>
               </box>
